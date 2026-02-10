@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
+    <title>BioSpotify - Plant Music</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            overflow: hidden;
+            background: #000;
+            font-family: 'Georgia', 'Times New Roman', serif;
+        }
+        
+        /* Video Background */
+        #bgVideo {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+            z-index: -1;
+        }
+        
+        /* Overlay for UI */
+        .overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            pointer-events: none;
+        }
+        
+        /* Touch Display - Top Left Badge */
+        .touch-badge {
+            position: absolute;
+            top: 60px;
+            left: 60px;
+            background: rgba(139, 100, 70, 0.85);
+            color: #fff;
+            padding: 18px 40px;
+            border-radius: 30px;
+            font-size: 22px;
+            font-weight: 500;
+            font-family: 'Georgia', serif;
+            letter-spacing: 1px;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
+        }
+        
+        /* Status indicator - visible so user sees connection */
+        .status-indicator {
+            position: absolute;
+            top: 20px;
+            right: 30px;
+            padding: 10px 20px;
+            border-radius: 20px;
+            font-size: 14px;
+            font-weight: 500;
+        }
+        .status-indicator.connected {
+            background: rgba(0, 180, 80, 0.9);
+            color: #fff;
+        }
+        .status-indicator.disconnected {
+            background: rgba(180, 50, 50, 0.9);
+            color: #fff;
+        }
+        
+        /* Music Button - Center Bottom */
+        .music-btn {
+            position: absolute;
+            bottom: 80px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 18px 55px;
+            background: rgba(130, 75, 35, 0.95);
+            color: #fff;
+            font-size: 20px;
+            font-weight: 500;
+            font-family: 'Georgia', serif;
+            border: none;
+            border-radius: 30px;
+            cursor: pointer;
+            letter-spacing: 1px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+            pointer-events: all;
+            transition: background 0.3s ease;
+        }
+        .music-btn:hover {
+            background: rgba(150, 90, 45, 0.95);
+        }
+        
+        /* Reconnecting status - Below button */
+        .reconnect-status {
+            position: absolute;
+            bottom: 35px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 16px;
+            font-family: 'Georgia', serif;
+            letter-spacing: 1px;
+        }
+        
+        /* Hardware warning banner */
+        .hardware-warning {
+            position: absolute;
+            top: 120px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(200, 80, 50, 0.95);
+            color: #fff;
+            padding: 15px 30px;
+            border-radius: 10px;
+            font-size: 16px;
+            font-family: 'Georgia', serif;
+            text-align: center;
+            max-width: 80%;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4);
+            display: none;
+            z-index: 100;
+        }
+        .hardware-warning.show {
+            display: block;
+        }
+        .hardware-warning.ok {
+            background: rgba(50, 150, 80, 0.9);
+        }
+    </style>
+</head>
+<body>
+    <!-- Video Background -->
+    <video id="bgVideo" autoplay muted loop playsinline>
+        <source src="background.mp4" type="video/mp4">
+    </video>
+    
+    <!-- UI Overlay -->
+    <div class="overlay">
+        <div class="touch-badge" id="touchBadge">Touch: <span id="touchValue">0</span>/10</div>
+        <div class="status-indicator" id="status">Connecting...</div>
+        <div class="hardware-warning" id="hardwareWarning"></div>
+        <button class="music-btn" id="musicBtn" onclick="toggleMusic()">Start Music</button>
+        <div class="reconnect-status" id="reconnectStatus"></div>
+    </div>
+
+    <script>
+        // Only use sample 2, 3, and 4 for playback
+        let ws, musicPlaying = false;
+        let plantData = { signal: 0, touch: 0 };
+        let sampleAudio = null;
+        const sampleFiles = ['s2.mpeg', 's4.mpeg'];
+        let currentSample = null;
+
+        function toggleMusic() {
+            musicPlaying = !musicPlaying;
+            const btn = document.getElementById('musicBtn');
+            btn.textContent = musicPlaying ? 'Stop Music' : 'Start Music';
+            if (musicPlaying) {
+                // Randomly select a new sample each time music starts
+                currentSample = sampleFiles[Math.floor(Math.random() * sampleFiles.length)];
+                console.log('Playing sample:', currentSample);
+                sampleAudio = new Audio(currentSample);
+                sampleAudio.loop = true;
+                sampleAudio.volume = 0.4;
+                sampleAudio.play().catch(e => console.log('Sample play error:', e));
+            } else {
+                if (sampleAudio) {
+                    sampleAudio.pause();
+                    sampleAudio.currentTime = 0;
+                    sampleAudio = null;
+                }
+            }
+        }
+
+        // WebSocket connection
+        let reconnectTimer = null;
+
+        function connect() {
+            console.log('Attempting to connect to WebSocket...');
+            try {
+                ws = new WebSocket('ws://127.0.0.1:8765');
+            } catch (e) {
+                console.error('WebSocket creation failed:', e);
+                scheduleReconnect();
+                return;
+            }
+            ws.onopen = function() {
+                console.log('WebSocket connected!');
+                document.getElementById('status').textContent = 'Connected';
+                document.getElementById('status').className = 'status-indicator connected';
+                document.getElementById('reconnectStatus').textContent = '';
+                if (reconnectTimer) {
+                    clearTimeout(reconnectTimer);
+                    reconnectTimer = null;
+                }
+            };
+            ws.onmessage = function(event) {
+                try {
+                    const msg = JSON.parse(event.data);
+                    if (msg.type === 'plant_data') {
+                        plantData = msg.data;
+                        document.getElementById('touchValue').textContent = plantData.touch;
+                        // Show hardware status warnings
+                        const warningEl = document.getElementById('hardwareWarning');
+                        if (plantData.status === 'electrodes_disconnected') {
+                            warningEl.textContent = '⚠️ Electrodes not connected - Attach electrodes to plant/skin';
+                            warningEl.className = 'hardware-warning show';
+                        } else if (plantData.status === 'module_disconnected') {
+                            warningEl.textContent = '⚠️ ECG Module issue - Check AD8232 connection to Arduino';
+                            warningEl.className = 'hardware-warning show';
+                        } else if (plantData.status === 'arduino_disconnected') {
+                            warningEl.textContent = '⚠️ Arduino not found - Connect Arduino to laptop via USB';
+                            warningEl.className = 'hardware-warning show';
+                        } else if (plantData.status === 'connected') {
+                            warningEl.textContent = '✅ All connected!';
+                            warningEl.className = 'hardware-warning show ok';
+                            setTimeout(function() {
+                                if (plantData.status === 'connected') {
+                                    warningEl.className = 'hardware-warning';
+                                }
+                            }, 3000);
+                        }
+                    }
+                } catch (e) {
+                    console.error('Message parse error:', e);
+                }
+            };
+            ws.onerror = function(e) {
+                console.error('WebSocket error:', e);
+                document.getElementById('status').textContent = 'Connection Error';
+                document.getElementById('status').className = 'status-indicator disconnected';
+            };
+            ws.onclose = function(e) {
+                console.log('WebSocket closed:', e.code, e.reason);
+                document.getElementById('status').textContent = 'Disconnected';
+                document.getElementById('status').className = 'status-indicator disconnected';
+                document.getElementById('touchValue').textContent = '--';
+                plantData = { signal: 0, touch: 0 };
+                scheduleReconnect();
+            };
+        }
+
+        function scheduleReconnect() {
+            document.getElementById('reconnectStatus').textContent = 'Start bridge: python visualizer_bridge.py';
+            if (!reconnectTimer) {
+                reconnectTimer = setTimeout(function() {
+                    reconnectTimer = null;
+                    document.getElementById('reconnectStatus').textContent = 'Reconnecting...';
+                    connect();
+                }, 2000);
+            }
+        }
+
+        // Start connection when page loads
+        window.addEventListener('load', function() {
+            document.getElementById('status').textContent = 'Connecting...';
+            document.getElementById('status').className = 'status-indicator disconnected';
+            console.log('Page loaded, starting WebSocket connection...');
+            connect();
+        });
+    </script>
+</body>
+</html>
